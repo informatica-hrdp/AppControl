@@ -145,3 +145,42 @@ Si querés validar los probes de Windows (`windows_service` y `windows_system`) 
    - Contraseña: la que definiste
    - SSL: desactivado
 4. Usá **Probar conexión** y **Descubrir servicios**. Al terminar las pruebas, podés apagar WinRM con `Stop-Service WinRM` y eliminar la regla de firewall.
+
+---
+
+## 7. Despliegue por GPO en dominio Active Directory
+
+En lugar de ejecutar los pasos en cada servidor, se puede publicar un script de inicio por GPO. El script incluido en el repo es `scripts/enable-winrm-gpo.ps1` y es idempotente.
+
+### 7.1 Qué hace el script
+- Deja el servicio WinRM en inicio automático y lo arranca.
+- Ejecuta `Enable-PSRemoting` y crea el listener HTTP 5985.
+- Crea una regla de firewall `AppControl WinRM HTTP (5985)` restringida a la IP/subred del servidor Dokploy (`-AllowedSourceIp`); si se indica este parámetro, deshabilita las reglas amplias de 5985 que crea `Enable-PSRemoting`.
+- Opcionalmente crea el listener HTTPS 5986 con un certificado existente (`-Https -HttpsThumbprint <huella>`).
+- Si se pasa `-ServiceAccount "DOMINIO\svc_appcontrol"`, agrega la cuenta a *Remote Management Users* y *Performance Monitor Users* usando SIDs (independiente del idioma de Windows).
+
+### 7.2 Publicarlo en SYSVOL
+1. Copiar el script a `\\<dominio>\SYSVOL\<dominio>\scripts\AppControl\enable-winrm-gpo.ps1`.
+2. Crear un wrapper `install-appcontrol-winrm.cmd` en la misma carpeta con los parámetros del entorno:
+   ```bat
+   @echo off
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "\\%USERDNSDOMAIN%\SYSVOL\%USERDNSDOMAIN%\scripts\AppControl\enable-winrm-gpo.ps1" -AllowedSourceIp "10.0.0.50" -ServiceAccount "EMPRESA\svc_appcontrol"
+   ```
+   (reemplazar dominio, IP y cuenta).
+3. En **Group Policy Management Console** crear/editar una GPO y vincularla a la OU de servidores Windows:
+   - *Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup* → agregar `install-appcontrol-winrm.cmd`. El script se ejecuta como SYSTEM al iniciar el equipo.
+   - Alternativa sin wrapper: copiar el `.ps1` con *Group Policy Preferences → Files* y agregar en el mismo nodo de Startup un script de PowerShell con los argumentos.
+4. Forzar la actualización en un equipo de prueba con `gpupdate /force` y reiniciar (los scripts de inicio corren en el arranque).
+
+### 7.3 Verificación
+En un servidor con la GPO aplicada:
+```powershell
+Get-Service WinRM
+winrm enumerate winrm/config/listener
+Get-NetFirewallRule -DisplayName "AppControl WinRM HTTP (5985)"
+```
+Desde el servidor Dokploy: `Test-NetConnection <IP_SERVIDOR> -Port 5985` → `TcpTestSucceeded: True`.
+En AppControl: nodo Windows con usuario `EMPRESA\svc_appcontrol`, puerto 5985 (o 5986 con SSL) → **Probar conexión** y **Descubrir servicios**.
+
+### 7.4 HTTPS con CA interna
+Si hay AD CS, emitir el certificado por autoenrollment a los servidores y usar un script que busque el certificado en `Cert:\LocalMachine\My` y llame al script con `-Https -HttpsThumbprint`. Luego en AppControl activar SSL y puerto 5986.
