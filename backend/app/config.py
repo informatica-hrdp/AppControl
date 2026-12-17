@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     scheduler_tick_seconds: int = 5
     scheduler_enabled: bool = True
     results_retention_days: int = 30
+    incidents_retention_days: int = 180
+    alert_logs_retention_days: int = 90
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

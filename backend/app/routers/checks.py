@@ -44,6 +44,34 @@ async def _to_check_out(db: AsyncSession, c: ServiceCheck, host_names: dict[int,
     )
 
 
+async def _recompute_host_status(db: AsyncSession, host_id: int | None) -> None:
+    """Recompute a host status from its enabled primary check (unknown if there is none)."""
+    if host_id is None:
+        return
+    host = await db.get(Host, host_id)
+    if not host:
+        return
+    primary = (
+        await db.execute(
+            select(ServiceCheck)
+            .where(
+                ServiceCheck.host_id == host_id,
+                ServiceCheck.is_host_primary.is_(True),
+                ServiceCheck.enabled.is_(True),
+            )
+            .order_by(ServiceCheck.id.asc())
+        )
+    ).scalars().first()
+    if primary is None or primary.status == "unknown":
+        host.status = "unknown"
+    elif primary.status == "down":
+        host.status = "down"
+    elif primary.status in ("up", "degraded"):
+        host.status = "up"
+    else:
+        host.status = "unknown"
+
+
 @router.get("", response_model=list[ServiceCheckOut])
 async def list_checks(
     _: User = Depends(get_current_user),
@@ -86,6 +114,8 @@ async def create_check(
         status="unknown" if body.enabled else "paused",
     )
     db.add(check)
+    await db.flush()
+    await _recompute_host_status(db, check.host_id)
     await db.commit()
     await db.refresh(check)
     return await _to_check_out(db, check)
@@ -101,6 +131,8 @@ async def update_check(
     check = await db.get(ServiceCheck, check_id)
     if not check:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chequeo no encontrado")
+
+    old_host_id = check.host_id
 
     for field in (
         "name",
@@ -127,6 +159,9 @@ async def update_check(
     elif "config" in body.model_fields_set or "interval_seconds" in body.model_fields_set:
         check.next_check_at = None
 
+    await db.flush()
+    for host_id in {old_host_id, check.host_id}:
+        await _recompute_host_status(db, host_id)
     await db.commit()
     await db.refresh(check)
     return await _to_check_out(db, check)
@@ -147,6 +182,8 @@ async def toggle_check(
     else:
         check.status = "unknown"
         check.next_check_at = None
+    await db.flush()
+    await _recompute_host_status(db, check.host_id)
     await db.commit()
     await db.refresh(check)
     return await _to_check_out(db, check)
@@ -161,6 +198,11 @@ async def run_check_now(
     check = await db.get(ServiceCheck, check_id)
     if not check:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chequeo no encontrado")
+    if not check.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El chequeo está pausado; activalo antes de ejecutarlo",
+        )
     await run_and_record_check(db, check)
     await db.refresh(check)
     return await _to_check_out(db, check)
@@ -175,7 +217,10 @@ async def delete_check(
     check = await db.get(ServiceCheck, check_id)
     if not check:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chequeo no encontrado")
+    host_id = check.host_id
     await db.delete(check)
+    await db.flush()
+    await _recompute_host_status(db, host_id)
     await db.commit()
 
 

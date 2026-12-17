@@ -109,13 +109,16 @@ async def run_linux_system_probe(config: dict, timeout_sec: int, host: HostConte
     max_disk = float(config.get("max_disk_pct", 90))
 
     script = (
-        "python3 -c 'import shutil,os; "
+        "python3 -c 'import shutil,time,json; "
         "u=shutil.disk_usage(\"" + mount_point + "\"); "
         "disk=round(u.used*100/u.total,1); "
+        "f=open(\"/proc/stat\"); a=list(map(int,f.readline().split()[1:])); f.close(); time.sleep(0.3); "
+        "f=open(\"/proc/stat\"); b=list(map(int,f.readline().split()[1:])); f.close(); "
+        "i1=a[3]+a[4]; i2=b[3]+b[4]; t1=sum(a); t2=sum(b); "
+        "cpu=round(max(0.0,min(100.0,(1-(i2-i1)/max(1,t2-t1))*100)),1); "
         "meminfo={k:int(v.split()[0]) for k,v in (line.split(\":\") for line in open(\"/proc/meminfo\") if \":\" in line)}; "
         "ram=round((meminfo[\"MemTotal\"]-meminfo.get(\"MemAvailable\",meminfo[\"MemFree\"]))*100/meminfo[\"MemTotal\"],1); "
-        "load=os.getloadavg()[0]; cpus=os.cpu_count() or 1; cpu=min(100.0,round(load*100/cpus,1)); "
-        "import json; print(json.dumps({\"cpu_pct\":cpu,\"ram_pct\":ram,\"disk_pct\":disk}))' 2>/dev/null || "
+        "print(json.dumps({\"cpu_pct\":cpu,\"ram_pct\":ram,\"disk_pct\":disk}))' 2>/dev/null || "
         "sh -c 'DISK=$(df -P " + mount_point + " | awk \"NR==2{gsub(/%/,\\\"\\\");print \\$5}\"); "
         "RAM=$(free | awk \"/Mem:/{printf \\\"%.1f\\\", \\$3*100/\\$2}\"); "
         "CORES=$(nproc 2>/dev/null || echo 1); "

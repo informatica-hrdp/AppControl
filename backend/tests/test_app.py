@@ -8,12 +8,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
 from app.engine.state_machine import run_and_record_check
 from app.main import app, seed_initial_data
-from app.models import Host, ServiceCheck
+from app.models import Host, Incident, ServiceCheck
 from app.probes.base import ProbeResult
 from app.security import decrypt_secret, encrypt_secret
 
@@ -228,5 +229,123 @@ def test_state_machine_retries_and_parent_suppression(monkeypatch):
             assert parent.status == "up"
             assert child.status == "up"
             assert [a["event_type"] for a in alerts_sent] == ["down", "recovered"]
+
+    asyncio.run(_scenario())
+
+
+def test_paused_check_cannot_run_and_primary_host_resets(client: TestClient):
+    class OkHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+
+        def log_message(self, format, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), OkHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        admin_token = _login(client, settings.admin_username, settings.admin_password)
+        headers = {"Authorization": f"Bearer {admin_token}"}
+
+        host_res = client.post(
+            "/api/hosts",
+            headers=headers,
+            json={
+                "name": "Web-Primary-Pause-Test",
+                "host_type": "web",
+                "address": f"http://127.0.0.1:{port}",
+            },
+        )
+        assert host_res.status_code == 201
+        host_id = host_res.json()["id"]
+
+        chk_res = client.post(
+            "/api/checks",
+            headers=headers,
+            json={
+                "name": "Primary Web Pause Test",
+                "check_type": "http",
+                "host_id": host_id,
+                "is_host_primary": True,
+                "config": {"url": f"http://127.0.0.1:{port}/", "expected_status": 200},
+                "interval_seconds": 30,
+                "failure_threshold": 1,
+            },
+        )
+        assert chk_res.status_code == 201
+        chk_id = chk_res.json()["id"]
+
+        hosts = {h["id"]: h for h in client.get("/api/hosts", headers=headers).json()}
+        assert hosts[host_id]["status"] == "unknown"
+
+        run_res = client.post(f"/api/checks/{chk_id}/run", headers=headers)
+        assert run_res.status_code == 200
+        assert run_res.json()["status"] == "up"
+        hosts = {h["id"]: h for h in client.get("/api/hosts", headers=headers).json()}
+        assert hosts[host_id]["status"] == "up"
+
+        toggle_res = client.post(f"/api/checks/{chk_id}/toggle", headers=headers)
+        assert toggle_res.status_code == 200
+        assert toggle_res.json()["status"] == "paused"
+        hosts = {h["id"]: h for h in client.get("/api/hosts", headers=headers).json()}
+        assert hosts[host_id]["status"] == "unknown"
+
+        run_paused = client.post(f"/api/checks/{chk_id}/run", headers=headers)
+        assert run_paused.status_code == 409
+    finally:
+        server.shutdown()
+
+
+def test_initial_degraded_result_creates_warning_incident(monkeypatch):
+    alerts_sent: list[dict] = []
+
+    async def fake_dispatch(db, *, incident_id, event_type, title, detail):
+        alerts_sent.append({"incident_id": incident_id, "event_type": event_type, "title": title})
+        return []
+
+    async def fake_execute(check_type, config, timeout_seconds, host_ctx):
+        return ProbeResult(status="degraded", latency_ms=5.0, message="Uso alto de disco")
+
+    monkeypatch.setattr("app.engine.state_machine.dispatch_alert", fake_dispatch)
+    monkeypatch.setattr("app.engine.state_machine.execute_check", fake_execute)
+
+    async def _scenario():
+        async with AsyncSessionLocal() as db:
+            host = Host(name="SRV-DEGRADED-TEST", host_type="linux", address="10.0.0.99")
+            db.add(host)
+            await db.flush()
+            check = ServiceCheck(
+                name="Disco SRV-DEGRADED-TEST",
+                check_type="linux_system",
+                host_id=host.id,
+                is_host_primary=False,
+                failure_threshold=1,
+            )
+            db.add(check)
+            await db.commit()
+            await db.refresh(check)
+
+            await run_and_record_check(db, check)
+            assert check.status == "degraded"
+            incidents = list(
+                (await db.execute(select(Incident).where(Incident.check_id == check.id))).scalars().all()
+            )
+            assert len(incidents) == 1
+            assert incidents[0].severity == "warning"
+            assert incidents[0].status == "open"
+            assert [a["event_type"] for a in alerts_sent] == ["degraded"]
+
+            # A second degraded result must not duplicate incident or alert
+            await run_and_record_check(db, check)
+            incidents = list(
+                (await db.execute(select(Incident).where(Incident.check_id == check.id))).scalars().all()
+            )
+            assert len(incidents) == 1
+            assert [a["event_type"] for a in alerts_sent] == ["degraded"]
 
     asyncio.run(_scenario())

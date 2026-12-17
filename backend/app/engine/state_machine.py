@@ -129,7 +129,7 @@ async def run_and_record_check(db: AsyncSession, check: ServiceCheck) -> ProbeRe
     elif result.status == "degraded":
         check.consecutive_failures = 0
         check.status = "degraded"
-        if previous_status == "up":
+        if previous_status not in ("degraded", "down"):
             incident = Incident(
                 check_id=check.id,
                 status="open",

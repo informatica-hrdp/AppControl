@@ -2,14 +2,16 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from app.config import settings
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, engine
 from app.engine.state_machine import run_and_record_check
-from app.models import CheckResult, ServiceCheck
+from app.models import AlertLog, CheckResult, Incident, ServiceCheck
 
 logger = logging.getLogger("appcontrol.scheduler")
+
+_SCHEDULER_LOCK_KEY = 918273645
 
 
 async def purge_old_check_results(retention_days: int | None = None) -> int:
@@ -20,6 +22,36 @@ async def purge_old_check_results(retention_days: int | None = None) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     async with AsyncSessionLocal() as db:
         res = await db.execute(delete(CheckResult).where(CheckResult.checked_at < cutoff))
+        await db.commit()
+        return res.rowcount or 0
+
+
+async def purge_old_incidents(retention_days: int | None = None) -> int:
+    """Delete resolved incidents older than retention_days (open incidents are kept)."""
+    days = settings.incidents_retention_days if retention_days is None else retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(
+            delete(Incident).where(
+                Incident.status == "resolved",
+                Incident.resolved_at.is_not(None),
+                Incident.resolved_at < cutoff,
+            )
+        )
+        await db.commit()
+        return res.rowcount or 0
+
+
+async def purge_old_alert_logs(retention_days: int | None = None) -> int:
+    """Delete alert log entries older than retention_days."""
+    days = settings.alert_logs_retention_days if retention_days is None else retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(delete(AlertLog).where(AlertLog.sent_at < cutoff))
         await db.commit()
         return res.rowcount or 0
 
@@ -68,12 +100,35 @@ class MonitoringScheduler:
         now = datetime.now(timezone.utc)
         if self._last_purge_at and (now - self._last_purge_at) < timedelta(hours=12):
             return
-        deleted = await purge_old_check_results()
+        deleted_results = await purge_old_check_results()
+        deleted_incidents = await purge_old_incidents()
+        deleted_logs = await purge_old_alert_logs()
         self._last_purge_at = now
-        if deleted:
-            logger.info("Purged %s old check_results (>%sd)", deleted, settings.results_retention_days)
+        if deleted_results:
+            logger.info("Purged %s old check_results (>%sd)", deleted_results, settings.results_retention_days)
+        if deleted_incidents:
+            logger.info("Purged %s old incidents (>%sd)", deleted_incidents, settings.incidents_retention_days)
+        if deleted_logs:
+            logger.info("Purged %s old alert_logs (>%sd)", deleted_logs, settings.alert_logs_retention_days)
 
     async def _run_due_checks(self) -> None:
+        if engine.dialect.name != "postgresql":
+            await self._run_due_checks_unlocked()
+            return
+
+        # Advisory lock: avoids duplicated checks if multiple backend replicas run at once.
+        async with engine.connect() as conn:
+            acquired = bool(
+                (await conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": _SCHEDULER_LOCK_KEY})).scalar()
+            )
+            if not acquired:
+                return
+            try:
+                await self._run_due_checks_unlocked()
+            finally:
+                await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEDULER_LOCK_KEY})
+
+    async def _run_due_checks_unlocked(self) -> None:
         now = datetime.now(timezone.utc)
         async with AsyncSessionLocal() as db:
             stmt = select(ServiceCheck.id).where(

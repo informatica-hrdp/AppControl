@@ -106,7 +106,8 @@ async def run_windows_system_probe(config: dict, timeout_sec: int, host: HostCon
 
     ps = (
         "$os = Get-CimInstance Win32_OperatingSystem; "
-        "$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; "
+        "$perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter \"Name='_Total'\" -ErrorAction SilentlyContinue; "
+        "$cpu = if ($perf) { $perf.PercentProcessorTime } else { (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average }; "
         "$ram = [math]::Round((($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) * 100) / $os.TotalVisibleMemorySize, 1); "
         f"$d = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='{drive}'\"; "
         "$disk = if ($d -and $d.Size -gt 0) { [math]::Round((($d.Size - $d.FreeSpace) * 100) / $d.Size, 1) } else { 0 }; "
