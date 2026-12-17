@@ -1,0 +1,34 @@
+#!/bin/sh
+# Emulador mínimo de systemctl para el contenedor de pruebas dummy-linux.
+# Estado en /etc/dummy-units: unit|active_state|sub_state|description
+STATE_FILE=/etc/dummy-units
+
+normalize_unit() {
+  case "$1" in
+    *.service) echo "$1" ;;
+    *) echo "$1.service" ;;
+  esac
+}
+
+cmd="$1"
+shift
+
+case "$cmd" in
+  is-active)
+    unit=$(normalize_unit "$1")
+    state=$(awk -F'|' -v u="$unit" '$1==u {print $2}' "$STATE_FILE")
+    state=${state:-inactive}
+    echo "$state"
+    [ "$state" = "active" ]
+    ;;
+  list-units)
+    while IFS='|' read -r unit state sub desc; do
+      [ -z "$unit" ] && continue
+      echo "$unit loaded $state $sub $desc"
+    done < "$STATE_FILE"
+    ;;
+  *)
+    echo "systemctl: comando no soportado por el emulador de dummy-linux: $cmd" >&2
+    exit 1
+    ;;
+esac

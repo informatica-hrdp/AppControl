@@ -118,3 +118,30 @@ New-NetFirewallRule -DisplayName "WinRM HTTP 5985 (AppControl)" -Direction Inbou
 > [!TIP]
 > **Cuentas en Windows 11:** Si iniciás sesión en esa Windows 11 con una **cuenta Microsoft o PIN**, WinRM suele rechazar la autenticación. Usá una **cuenta de dominio** (`DOMINIO\svc_appcontrol`) si está en el AD, o creá un **usuario local dedicado** (ej. `svc_monitor`) y agregalo al grupo `Remote Management Users` y `Performance Monitor Users`.
 
+
+---
+
+## 6. Prueba local desde Docker Desktop (contenedor backend -> Windows anfitrión)
+
+Si querés validar los probes de Windows (`windows_service` y `windows_system`) sin un servidor aparte, podés usar tu propia PC Windows como destino desde el backend en Docker:
+
+1. En **PowerShell como Administrador** en tu PC:
+   ```powershell
+   Enable-PSRemoting -Force -SkipNetworkProfileCheck
+   winrm set winrm/config/service '@{AllowUnencrypted="true"}'
+   New-NetFirewallRule -DisplayName "WinRM HTTP 5985 (Docker dev)" -Direction Inbound -Protocol TCP -LocalPort 5985 -Action Allow
+   ```
+2. Creá un usuario local dedicado (evitá cuentas Microsoft/PIN):
+   ```powershell
+   $pw = Read-Host -AsSecureString "Password para svc_monitor"
+   New-LocalUser -Name "svc_monitor" -Password $pw -PasswordNeverExpires
+   Add-LocalGroupMember -Group "Remote Management Users" -Member "svc_monitor"
+   Add-LocalGroupMember -Group "Performance Monitor Users" -Member "svc_monitor"
+   ```
+3. En el backend corriendo en Docker Desktop, el anfitrión se alcanza como `host.docker.internal` (verificado en este entorno). Cargá en AppControl un nodo **Windows Server (WinRM)**:
+   - Dirección: `host.docker.internal`
+   - Puerto: `5985`
+   - Usuario: `%COMPUTERNAME%\svc_monitor`
+   - Contraseña: la que definiste
+   - SSL: desactivado
+4. Usá **Probar conexión** y **Descubrir servicios**. Al terminar las pruebas, podés apagar WinRM con `Stop-Service WinRM` y eliminar la regla de firewall.

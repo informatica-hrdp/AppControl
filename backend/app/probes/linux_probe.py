@@ -118,7 +118,8 @@ async def run_linux_system_probe(config: dict, timeout_sec: int, host: HostConte
         "import json; print(json.dumps({\"cpu_pct\":cpu,\"ram_pct\":ram,\"disk_pct\":disk}))' 2>/dev/null || "
         "sh -c 'DISK=$(df -P " + mount_point + " | awk \"NR==2{gsub(/%/,\\\"\\\");print \\$5}\"); "
         "RAM=$(free | awk \"/Mem:/{printf \\\"%.1f\\\", \\$3*100/\\$2}\"); "
-        "CPU=$(awk \"{print \\$1}\" /proc/loadavg); "
+        "CORES=$(nproc 2>/dev/null || echo 1); "
+        "CPU=$(awk -v c=\"$CORES\" \"{v=\\$1*100/c; if(v>100)v=100; printf \\\"%.1f\\\", v}\" /proc/loadavg); "
         "echo \"{\\\"cpu_pct\\\":$CPU,\\\"ram_pct\\\":$RAM,\\\"disk_pct\\\":$DISK}\"'"
     )
 
@@ -162,13 +163,13 @@ async def run_linux_system_probe(config: dict, timeout_sec: int, host: HostConte
 
 async def discover_linux_services(host: HostContext, timeout_sec: int = 12) -> list[dict]:
     """List systemd services on a Linux host for one-click onboarding."""
-    cmd = "systemctl list-units --type=service --all --no-pager --plain --no-legend | head -n 80"
+    cmd = "systemctl list-units --type=service --all --no-pager --plain --no-legend"
     code, out, err = await asyncio.to_thread(ssh_exec_sync, host, cmd, timeout_sec)
     if code != 0:
         raise RuntimeError(err or "No se pudo listar unidades systemd")
 
     items = []
-    for line in out.splitlines():
+    for line in out.splitlines()[:80]:
         parts = line.split(None, 4)
         if len(parts) >= 4:
             unit = parts[0]

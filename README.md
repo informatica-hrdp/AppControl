@@ -29,7 +29,9 @@ Plataforma liviana y modular (*agentless*) para controlar servicios web, redes, 
 ### Objetivos simulados incluidos en `docker-compose.dev.yml`
 - **Web de prueba (`dummy-web`):** `http://dummy-web:8080/health` (desde Docker) o `http://localhost:8081/health`.
   - Podés forzar fallas con `POST http://localhost:8081/toggle-fail` o deteniendo el contenedor: `docker compose -f docker-compose.dev.yml stop dummy-web`.
-- **Linux SSH de prueba (`dummy-linux`):** Host `dummy-linux`, puerto `22` (desde Docker), usuario `monitor`, contraseña `monitorpass`.
+- **Linux SSH de prueba (`dummy-linux`):** Host `dummy-linux`, puerto `22` (desde Docker), usuario `monitor`, contraseña `monitorpass`. Incluye `python3` y un emulador de `systemctl` (estado en `/etc/dummy-units`) para probar `linux_service` y el autodescubrimiento sin systemd real.
+  - Unidades iniciales: `sshd.service` y `dummy-web.service` activas, `cron.service` inactiva.
+  - Para simular caída/recuperación de un servicio: `docker exec appcontrol-dummy-linux-1 sed -i 's/^sshd.service|active/sshd.service|inactive/' /etc/dummy-units` (y viceversa para recuperarlo).
 
 ## Documentación adicional
 - [Guía de configuración WinRM en Windows Server](docs/windows-winrm-setup.md)

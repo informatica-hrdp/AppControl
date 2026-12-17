@@ -1,0 +1,3 @@
+sshd.service|active|running|Dummy OpenSSH server
+dummy-web.service|active|running|Dummy web application
+cron.service|inactive|dead|Dummy cron scheduler
