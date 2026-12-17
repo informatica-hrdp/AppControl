@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from app.config import settings
 from app.database import AsyncSessionLocal, Base, engine
@@ -45,11 +47,33 @@ async def seed_initial_data() -> None:
         await db.commit()
 
 
+async def init_database(max_attempts: int = 10, base_delay: float = 1.0) -> None:
+    """Wait for the database to accept connections, then create tables and seed data."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            await seed_initial_data()
+            return
+        except (OperationalError, OSError) as exc:
+            last_exc = exc
+            delay = min(base_delay * attempt, 5.0)
+            logger.warning(
+                "Base de datos no disponible (intento %s/%s): %s. Reintentando en %.1fs",
+                attempt,
+                max_attempts,
+                exc,
+                delay,
+            )
+            await engine.dispose()
+            await asyncio.sleep(delay)
+    raise RuntimeError("No se pudo conectar a la base de datos tras varios intentos") from last_exc
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    await seed_initial_data()
+    await init_database()
     scheduler.start()
     try:
         yield

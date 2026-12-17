@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-appcontrol}
       POSTGRES_USER: ${POSTGRES_USER:-appcontrol}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-appcontrol_secret_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en el entorno}
     volumes:
       - appcontrol_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -43,11 +43,11 @@ services:
     cap_add:
       - NET_RAW
     environment:
-      APP_SECRET_KEY: ${APP_SECRET_KEY}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?Definí APP_SECRET_KEY en el entorno}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@empresa.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin1234!}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-appcontrol}:${POSTGRES_PASSWORD:-appcontrol_secret_password}@postgres:5432/${POSTGRES_DB:-appcontrol}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-appcontrol}:${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en el entorno}@postgres:5432/${POSTGRES_DB:-appcontrol}
       DOCKER_PROXY_URL: http://docker-socket-proxy:2375
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
